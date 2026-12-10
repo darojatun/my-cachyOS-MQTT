@@ -1,1 +1,538 @@
-RouterOS versi 7
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CachyOS · Monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<style>
+  :root{
+    --bg:#0a0f1c;
+    --bg-grid: radial-gradient(circle at 15% -10%, rgba(124,156,255,0.10), transparent 40%),
+               radial-gradient(circle at 90% 10%, rgba(79,209,197,0.08), transparent 35%),
+               #0a0f1c;
+    --panel:#111a2e;
+    --panel-border:rgba(148,163,255,0.10);
+    --text:#e8ecfa;
+    --muted:#7c88ae;
+    --cpu:#7c9cff;
+    --mem:#4fd1c5;
+    --temp-cool:#60a5fa;
+    --temp-warm:#fdba74;
+    --temp-hot:#f87171;
+    --net:#c4b5fd;
+    --gpu:#f472b6;
+    --ok:#34d399;
+    --bad:#f87171;
+    --radius:18px;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:var(--bg-grid);
+    color:var(--text);
+    font-family:'Inter',sans-serif;
+    min-height:100vh;
+    padding:28px 20px 60px;
+  }
+  .wrap{max-width:1180px;margin:0 auto;}
+
+  /* ---------- Header ---------- */
+  header{
+    display:flex;justify-content:space-between;align-items:center;
+    flex-wrap:wrap;gap:18px;
+    padding:6px 4px 26px;
+  }
+  .id-block{display:flex;align-items:center;gap:14px;}
+  .status-dot{
+    width:10px;height:10px;border-radius:50%;
+    background:var(--muted);
+    box-shadow:0 0 0 0 rgba(52,211,153,0.5);
+    transition:background .3s;
+  }
+  .status-dot.online{background:var(--ok);animation:pulseDot 2.2s infinite;}
+  .status-dot.offline{background:var(--bad);}
+  @keyframes pulseDot{
+    0%{box-shadow:0 0 0 0 rgba(52,211,153,.55);}
+    70%{box-shadow:0 0 0 9px rgba(52,211,153,0);}
+    100%{box-shadow:0 0 0 0 rgba(52,211,153,0);}
+  }
+  .id-text h1{
+    font-family:'Space Grotesk',sans-serif;
+    font-size:22px;margin:0;font-weight:700;letter-spacing:.2px;
+  }
+  .id-text p{margin:2px 0 0;font-size:12.5px;color:var(--muted);font-family:'JetBrains Mono',monospace;}
+  .id-text .tag{
+    font-family:'Space Grotesk',sans-serif;font-size:11px;color:var(--muted);
+    text-transform:uppercase;letter-spacing:1.6px;
+  }
+
+  /* ---------- Power button (signature element) ---------- */
+  .power-zone{display:flex;flex-direction:column;align-items:center;gap:8px;}
+  .power-btn{
+    position:relative;
+    width:76px;height:76px;border-radius:50%;
+    border:none;cursor:pointer;
+    background:radial-gradient(circle at 35% 30%, #1b2540, #0d1424 70%);
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:inset 0 0 0 1px rgba(148,163,255,0.18);
+    transition:transform .15s ease;
+  }
+  .power-btn:hover{transform:scale(1.05);}
+  .power-btn:active{transform:scale(.94);}
+  .power-btn svg{width:28px;height:28px;stroke:var(--muted);transition:stroke .3s;}
+  .power-btn.awake svg{stroke:var(--ok);}
+  .power-ring{
+    position:absolute;inset:-8px;border-radius:50%;
+    border:1.5px solid rgba(124,156,255,0.35);
+    opacity:0;
+  }
+  .power-btn.pulsing .power-ring{animation:ringPulse 2.4s ease-out infinite;}
+  @keyframes ringPulse{
+    0%{opacity:.65;transform:scale(.9);}
+    100%{opacity:0;transform:scale(1.55);}
+  }
+  .power-label{font-size:10.5px;color:var(--muted);font-family:'JetBrains Mono',monospace;text-transform:uppercase;letter-spacing:1.2px;}
+
+  /* ---------- Grid & panels ---------- */
+  .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px;}
+  .panel{
+    background:linear-gradient(180deg, rgba(255,255,255,0.02), transparent), var(--panel);
+    border:1px solid var(--panel-border);
+    border-radius:var(--radius);
+    padding:20px;
+    backdrop-filter:blur(6px);
+  }
+  .panel h2{
+    font-family:'Space Grotesk',sans-serif;font-size:13px;margin:0 0 16px;
+    text-transform:uppercase;letter-spacing:1.4px;color:var(--muted);font-weight:600;
+    display:flex;align-items:center;gap:8px;
+  }
+  .panel h2 .swatch{width:8px;height:8px;border-radius:2px;display:inline-block;}
+
+  .c-cpu{grid-column:span 4;}
+  .c-mem{grid-column:span 4;}
+  .c-temp{grid-column:span 4;}
+  .c-proc{grid-column:span 6;}
+  .c-disk{grid-column:span 6;}
+  .c-gpu{grid-column:span 12;}
+  .c-net{grid-column:span 12;}
+  @media (max-width:900px){
+    .c-cpu,.c-mem,.c-temp,.c-net,.c-disk,.c-gpu,.c-proc{grid-column:span 12;}
+  }
+
+  /* CPU gauge */
+  .gauge-row{display:flex;align-items:center;gap:18px;}
+  .gauge{
+    width:96px;height:96px;border-radius:50%;
+    background:conic-gradient(var(--cpu) 0deg, rgba(124,156,255,0.12) 0deg);
+    display:flex;align-items:center;justify-content:center;flex-shrink:0;
+    transition:background 1s ease;
+  }
+  .gauge-inner{
+    width:74px;height:74px;border-radius:50%;background:var(--panel);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+  }
+  .gauge-inner b{font-family:'Space Grotesk',sans-serif;font-size:19px;}
+  .gauge-inner span{font-size:9px;color:var(--muted);letter-spacing:1px;}
+  .cpu-meta{font-size:12px;color:var(--muted);font-family:'JetBrains Mono',monospace;line-height:1.9;}
+  .cpu-meta b{color:var(--text);font-weight:500;}
+  .core-bars{display:flex;gap:3px;align-items:flex-end;height:34px;margin-top:16px;}
+  .core-bars i{
+    flex:1;background:var(--cpu);opacity:.35;border-radius:2px 2px 0 0;
+    transition:height .6s ease, opacity .6s ease;min-height:2px;
+  }
+
+  /* Memory */
+  .bar-track{height:10px;border-radius:6px;background:rgba(255,255,255,0.06);overflow:hidden;margin-top:8px;}
+  .bar-fill{height:100%;border-radius:6px;transition:width .8s ease;}
+  .stat-line{display:flex;justify-content:space-between;font-size:12.5px;margin-top:14px;color:var(--muted);font-family:'JetBrains Mono',monospace;}
+  .stat-line b{color:var(--text);font-weight:500;}
+  .big-num{font-family:'Space Grotesk',sans-serif;font-size:30px;font-weight:700;}
+
+  /* Temperature chips */
+  .chip-list{display:flex;flex-direction:column;gap:8px;}
+  .chip{
+    display:flex;justify-content:space-between;align-items:center;
+    padding:8px 12px;border-radius:10px;background:rgba(255,255,255,0.03);
+    font-size:12px;font-family:'JetBrains Mono',monospace;
+  }
+  .chip .name{color:var(--muted);text-transform:capitalize;}
+  .chip .val{font-weight:600;}
+
+  /* Network */
+  .net-legend{display:flex;gap:18px;margin-bottom:10px;font-size:12px;font-family:'JetBrains Mono',monospace;color:var(--muted);}
+  .net-legend span{display:inline-flex;align-items:center;gap:6px;}
+  .dotline{width:9px;height:9px;border-radius:50%;}
+  canvas{max-height:150px;}
+
+  /* Disk */
+  .disk-row{margin-bottom:14px;}
+  .disk-row .lbl{display:flex;justify-content:space-between;gap:12px;font-size:12px;font-family:'JetBrains Mono',monospace;color:var(--muted);margin-bottom:5px;}
+  .disk-row .lbl span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
+  .disk-row .lbl b{color:var(--text);flex-shrink:0;}
+
+  /* Processes table */
+  table{width:100%;border-collapse:collapse;font-family:'JetBrains Mono',monospace;font-size:12px;}
+  th{text-align:left;color:var(--muted);font-weight:500;padding:4px 8px;font-size:10.5px;text-transform:uppercase;letter-spacing:1px;}
+  td{padding:7px 8px;border-top:1px solid rgba(255,255,255,0.05);}
+  tr td:first-child{color:var(--muted);}
+
+  /* Empty / offline state */
+  .offline-banner{
+    grid-column:span 12;
+    text-align:center;padding:26px;border-radius:var(--radius);
+    border:1px dashed rgba(248,113,113,0.35);
+    color:var(--bad);font-family:'JetBrains Mono',monospace;font-size:13px;
+    display:none;
+  }
+  .offline-banner.show{display:block;}
+
+  footer{text-align:center;color:var(--muted);font-size:11px;margin-top:34px;font-family:'JetBrains Mono',monospace;}
+
+  /* Toast */
+  #toast{
+    position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);
+    background:#111a2e;border:1px solid rgba(124,156,255,0.3);
+    padding:12px 20px;border-radius:12px;font-size:13px;
+    opacity:0;pointer-events:none;transition:all .35s ease;
+    box-shadow:0 8px 30px rgba(0,0,0,0.4);
+  }
+  #toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="id-block">
+      <div class="status-dot" id="statusDot"></div>
+      <div class="id-text">
+        <p class="tag">CachyOS Live Monitor</p>
+        <h1 id="hostname">Menunggu data…</h1>
+        <p id="subline">belum ada pesan diterima</p>
+      </div>
+    </div>
+    <div class="power-zone">
+      <button class="power-btn" id="powerBtn" title="Kirim sinyal Wake-on-LAN via Mikrotik">
+        <div class="power-ring"></div>
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+          <line x1="12" y1="2" x2="12" y2="12"></line>
+        </svg>
+      </button>
+      <span class="power-label">Wake PC</span>
+    </div>
+  </header>
+
+  <div class="grid">
+
+    <div class="offline-banner" id="offlineBanner">
+      PC tidak mengirim data &gt; 90 detik — kemungkinan sedang mati. Tekan tombol daya di kanan atas untuk mengirim sinyal Wake‑on‑LAN.
+    </div>
+
+    <!-- CPU -->
+    <div class="panel c-cpu">
+      <h2><span class="swatch" style="background:var(--cpu)"></span>CPU</h2>
+      <div class="gauge-row">
+        <div class="gauge" id="cpuGauge">
+          <div class="gauge-inner"><b id="cpuPct">--</b><span>PERSEN</span></div>
+        </div>
+        <div class="cpu-meta">
+          <div>Frekuensi: <b id="cpuFreq">--</b></div>
+          <div>Core: <b id="cpuCores">--</b></div>
+          <div>Load avg: <b id="cpuLoad">--</b></div>
+        </div>
+      </div>
+      <div class="core-bars" id="coreBars"></div>
+    </div>
+
+    <!-- Memory -->
+    <div class="panel c-mem">
+      <h2><span class="swatch" style="background:var(--mem)"></span>Memori</h2>
+      <div class="big-num" id="memPct" style="color:var(--mem)">--%</div>
+      <div class="bar-track"><div class="bar-fill" id="memBar" style="background:var(--mem);width:0%"></div></div>
+      <div class="stat-line"><span>Terpakai</span><b id="memUsed">--</b></div>
+      <div class="stat-line"><span>Total</span><b id="memTotal">--</b></div>
+      <div class="bar-track"><div class="bar-fill" id="swapBar" style="background:var(--muted);width:0%"></div></div>
+      <div class="stat-line"><span>Swap</span><b id="swapPct">--%</b></div>
+    </div>
+
+    <!-- Temperature -->
+    <div class="panel c-temp">
+      <h2><span class="swatch" style="background:var(--temp-warm)"></span>Suhu</h2>
+      <div class="chip-list" id="tempList"><span style="color:var(--muted);font-size:12px;">Menunggu data…</span></div>
+    </div>
+
+    <!-- Network -->
+    <div class="panel c-net">
+      <h2><span class="swatch" style="background:var(--net)"></span>Jaringan</h2>
+      <div class="net-legend">
+        <span><i class="dotline" style="background:var(--net)"></i>Download <b id="rxNow" style="color:var(--text)">-- kbps</b></span>
+        <span><i class="dotline" style="background:var(--cpu)"></i>Upload <b id="txNow" style="color:var(--text)">-- kbps</b></span>
+      </div>
+      <canvas id="netChart" height="90"></canvas>
+    </div>
+
+    <!-- Processes -->
+    <div class="panel c-proc">
+      <h2><span class="swatch" style="background:#94a3b8"></span>Proses Teratas (CPU)</h2>
+      <table>
+        <thead><tr><th>PID</th><th>Nama</th><th>CPU%</th><th>MEM%</th></tr></thead>
+        <tbody id="procBody"><tr><td colspan="4" style="color:var(--muted)">Menunggu data…</td></tr></tbody>
+      </table>
+    </div>
+
+    <!-- Disk -->
+    <div class="panel c-disk">
+      <h2><span class="swatch" style="background:#94a3b8"></span>Disk</h2>
+      <div id="diskList"><span style="color:var(--muted);font-size:12px;">Menunggu data…</span></div>
+    </div>
+
+    <!-- GPU -->
+    <div class="panel c-gpu" id="gpuPanel" style="display:none;">
+      <h2><span class="swatch" style="background:var(--gpu)"></span>GPU</h2>
+      <div class="big-num" id="gpuUtil" style="color:var(--gpu)">--%</div>
+      <div class="stat-line"><span id="gpuName">--</span><b id="gpuTemp">-- °C</b></div>
+      <div class="bar-track"><div class="bar-fill" id="gpuMemBar" style="background:var(--gpu);width:0%"></div></div>
+      <div class="stat-line"><span>VRAM</span><b id="gpuMem">--</b></div>
+    </div>
+
+  </div>
+
+  <footer>Uptime PC: <span id="uptime">--</span> · Pesan terakhir: <span id="lastMsg">--</span></footer>
+</div>
+
+<div id="toast"></div>
+
+<script>
+/* ======================= KONFIGURASI ======================= */
+const MQTT_HOST = "i1792246.ala.asia-southeast1.emqxsl.com";
+const MQTT_PORT = 8084;
+const MQTT_PATH = "/mqtt";
+const MQTT_USERNAME = "pc";
+const MQTT_PASSWORD = "123456";
+const TOPIC_INFO = "batunadua/pcinfo";
+const TOPIC_POWER = "batunadua/pcwol";
+const STALE_AFTER_MS = 90 * 1000; // dianggap OFF jika tidak ada pesan > 90s
+/* ============================================================== */
+
+const url = `wss://${MQTT_HOST}:${MQTT_PORT}${MQTT_PATH}`;
+const client = mqtt.connect(url, {
+  username: MQTT_USERNAME,
+  password: MQTT_PASSWORD,
+  clientId: "dashboard-" + Math.random().toString(16).slice(2, 10),
+  clean: true,
+  reconnectPeriod: 3000,
+});
+
+let lastMsgTime = 0;
+
+client.on("connect", () => {
+  client.subscribe(TOPIC_INFO);
+});
+
+client.on("message", (topic, message) => {
+  if (topic !== TOPIC_INFO) return;
+  try {
+    const data = JSON.parse(message.toString());
+    lastMsgTime = Date.now();
+    render(data);
+  } catch (e) {
+    console.error("Payload tidak valid:", e);
+  }
+});
+
+/* ---------------- Network sparkline chart ---------------- */
+const ctx = document.getElementById("netChart").getContext("2d");
+const netChart = new Chart(ctx, {
+  type: "line",
+  data: {
+    labels: [],
+    datasets: [
+      { label: "RX", data: [], borderColor: "#c4b5fd", backgroundColor: "rgba(196,181,253,.12)", tension: .35, fill: true, pointRadius: 0, borderWidth: 2 },
+      { label: "TX", data: [], borderColor: "#7c9cff", backgroundColor: "rgba(124,156,255,.10)", tension: .35, fill: true, pointRadius: 0, borderWidth: 2 },
+    ],
+  },
+  options: {
+    animation: false,
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { display: false },
+      y: { display: false, beginAtZero: true },
+    },
+  },
+});
+
+function pushNetPoint(rx, tx) {
+  const t = new Date().toLocaleTimeString("id-ID");
+  netChart.data.labels.push(t);
+  netChart.data.datasets[0].data.push(rx);
+  netChart.data.datasets[1].data.push(tx);
+  if (netChart.data.labels.length > 30) {
+    netChart.data.labels.shift();
+    netChart.data.datasets[0].data.shift();
+    netChart.data.datasets[1].data.shift();
+  }
+  netChart.update();
+}
+
+/* ---------------- Render helpers ---------------- */
+function fmtBytes(kbps) {
+  if (kbps >= 1000) return (kbps / 1000).toFixed(2) + " Mbps";
+  return kbps.toFixed(1) + " kbps";
+}
+function fmtUptime(sec) {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return `${d}h ${h}j ${m}m`;
+}
+function tempColor(c) {
+  if (c >= 80) return "var(--temp-hot)";
+  if (c >= 60) return "var(--temp-warm)";
+  return "var(--temp-cool)";
+}
+
+function render(d) {
+  document.getElementById("hostname").textContent = d.hostname || "PC";
+  document.getElementById("subline").textContent = "online · diperbarui tiap 60 detik";
+  document.getElementById("uptime").textContent = fmtUptime(d.uptime_seconds || 0);
+  document.getElementById("lastMsg").textContent = new Date(d.timestamp).toLocaleString("id-ID");
+
+  // CPU
+  const cpu = d.cpu || {};
+  const pct = Math.round(cpu.percent || 0);
+  document.getElementById("cpuPct").textContent = pct;
+  document.getElementById("cpuGauge").style.background =
+    `conic-gradient(var(--cpu) ${pct * 3.6}deg, rgba(124,156,255,0.12) 0deg)`;
+  document.getElementById("cpuFreq").textContent = cpu.freq_mhz ? `${(cpu.freq_mhz/1000).toFixed(2)} GHz` : "--";
+  document.getElementById("cpuCores").textContent = `${cpu.cores_physical || "?"} fisik / ${cpu.cores_logical || "?"} logis`;
+  const la = cpu.load_avg || {};
+  document.getElementById("cpuLoad").textContent = [la["1min"], la["5min"], la["15min"]]
+    .map(v => v != null ? v.toFixed(2) : "-").join(" / ");
+
+  const coreBars = document.getElementById("coreBars");
+  coreBars.innerHTML = "";
+  (cpu.per_core_percent || []).forEach(v => {
+    const bar = document.createElement("i");
+    bar.style.height = Math.max(v, 3) + "%";
+    bar.style.opacity = 0.35 + (v / 100) * 0.65;
+    coreBars.appendChild(bar);
+  });
+
+  // Memory
+  const mem = d.memory || {};
+  document.getElementById("memPct").textContent = (mem.percent ?? "--") + "%";
+  document.getElementById("memBar").style.width = (mem.percent || 0) + "%";
+  document.getElementById("memUsed").textContent = `${mem.used_gb ?? "-"} GB`;
+  document.getElementById("memTotal").textContent = `${mem.total_gb ?? "-"} GB`;
+  document.getElementById("swapBar").style.width = (mem.swap_percent || 0) + "%";
+  document.getElementById("swapPct").textContent = (mem.swap_percent ?? "--") + "%";
+
+  // Temperature
+  const tempList = document.getElementById("tempList");
+  const temps = d.temperature || {};
+  const keys = Object.keys(temps);
+  tempList.innerHTML = keys.length ? "" : "<span style='color:var(--muted);font-size:12px;'>Tidak ada sensor suhu</span>";
+  keys.forEach(k => {
+    const v = temps[k];
+    const row = document.createElement("div");
+    row.className = "chip";
+    row.innerHTML = `<span class="name">${k.replace(/_/g," ")}</span><span class="val" style="color:${tempColor(v)}">${v.toFixed(1)}°C</span>`;
+    tempList.appendChild(row);
+  });
+
+  // Network
+  const net = d.network || {};
+  const ifaces = Object.keys(net);
+  let rxTotal = 0, txTotal = 0;
+  ifaces.forEach(i => { rxTotal += net[i].rx_kbps || 0; txTotal += net[i].tx_kbps || 0; });
+  document.getElementById("rxNow").textContent = fmtBytes(rxTotal);
+  document.getElementById("txNow").textContent = fmtBytes(txTotal);
+  pushNetPoint(rxTotal.toFixed(1), txTotal.toFixed(1));
+
+  // Disk
+  const diskList = document.getElementById("diskList");
+  const disks = d.disk || {};
+  const mounts = Object.keys(disks);
+  diskList.innerHTML = mounts.length ? "" : "<span style='color:var(--muted);font-size:12px;'>Tidak ada data disk</span>";
+  mounts.forEach(m => {
+    const dsk = disks[m];
+    const row = document.createElement("div");
+    row.className = "disk-row";
+    row.innerHTML = `
+      <div class="lbl"><span title="${m}">${m}</span><b>${dsk.used_gb} / ${dsk.total_gb} GB</b></div>
+      <div class="bar-track"><div class="bar-fill" style="background:#94a3b8;width:${dsk.percent}%"></div></div>`;
+    diskList.appendChild(row);
+  });
+
+  // GPU
+  const gpu = d.gpu;
+  const gpuPanel = document.getElementById("gpuPanel");
+  if (gpu) {
+    gpuPanel.style.display = "block";
+    document.getElementById("gpuUtil").textContent = gpu.utilization_percent + "%";
+    document.getElementById("gpuName").textContent = gpu.name;
+    document.getElementById("gpuTemp").textContent = gpu.temp_c + " °C";
+    const memPct = (gpu.memory_used_mb / gpu.memory_total_mb) * 100;
+    document.getElementById("gpuMemBar").style.width = memPct + "%";
+    document.getElementById("gpuMem").textContent = `${Math.round(gpu.memory_used_mb)} / ${Math.round(gpu.memory_total_mb)} MB`;
+  } else {
+    gpuPanel.style.display = "none";
+  }
+
+  // Processes
+  const procBody = document.getElementById("procBody");
+  const procs = d.top_processes || [];
+  procBody.innerHTML = procs.length ? "" : "<tr><td colspan='4' style='color:var(--muted)'>Tidak ada data</td></tr>";
+  procs.forEach(p => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${p.pid}</td><td>${p.name}</td><td>${p.cpu_percent}%</td><td>${p.memory_percent}%</td>`;
+    procBody.appendChild(tr);
+  });
+
+  setOnlineState(true);
+}
+
+/* ---------------- Online/offline watchdog ---------------- */
+function setOnlineState(online) {
+  const dot = document.getElementById("statusDot");
+  const banner = document.getElementById("offlineBanner");
+  const powerBtn = document.getElementById("powerBtn");
+  dot.classList.toggle("online", online);
+  dot.classList.toggle("offline", !online);
+  banner.classList.toggle("show", !online);
+  powerBtn.classList.toggle("awake", online);
+  powerBtn.classList.toggle("pulsing", !online);
+  if (!online) document.getElementById("subline").textContent = "tidak ada data > 90 detik — kemungkinan PC mati";
+}
+
+setInterval(() => {
+  if (lastMsgTime === 0) return;
+  const stale = Date.now() - lastMsgTime > STALE_AFTER_MS;
+  setOnlineState(!stale);
+}, 5000);
+
+/* ---------------- Power button -> Wake-on-LAN ---------------- */
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), 2800);
+}
+
+document.getElementById("powerBtn").addEventListener("click", () => {
+  const payload = JSON.stringify({ action: "wol", ts: Date.now() });
+  client.publish(TOPIC_POWER, payload, { qos: 1 }, (err) => {
+    showToast(err ? "Gagal mengirim sinyal daya" : "Sinyal Wake-on-LAN terkirim ke Mikrotik");
+  });
+});
+</script>
+</body>
+</html>

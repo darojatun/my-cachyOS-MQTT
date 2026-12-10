@@ -1,0 +1,17 @@
+[Unit]
+Description=CachyOS PC Monitor - MQTT Publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Sesuaikan path & user jika berbeda
+ExecStart=/usr/bin/python3 /opt/pc-monitor/pc_monitor.py
+Restart=always
+RestartSec=10
+User=root
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
